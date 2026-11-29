@@ -173,6 +173,11 @@ public:
         return mCameraServiceProxy->isCameraDisabled(userId, ret);
     }
 
+    virtual binder::Status isFrontCameraBlocked(const std::string& packageName, int clientUid,
+            bool *ret) override {
+        return mCameraServiceProxy->isFrontCameraBlocked(packageName, clientUid, ret);
+    }
+
     virtual binder::Status notifyWatchdog(int pid, bool isNative) override {
         return mCameraServiceProxy->notifyWatchdog(pid, isNative);
     }

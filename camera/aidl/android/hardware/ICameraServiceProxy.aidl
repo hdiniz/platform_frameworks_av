@@ -67,6 +67,12 @@ interface ICameraServiceProxy
     boolean isCameraDisabled(int userId);
 
     /**
+     * Checks if the client is blocked from opening built-in front-facing cameras.
+     * clientUid is the UID the camera is opened for.
+     */
+    boolean isFrontCameraBlocked(@utf8InCpp String packageName, int clientUid);
+
+    /**
      * Notify a cameraserver watchdog.
      */
     oneway void notifyWatchdog(int /* pid_t */ pid, boolean isNative);

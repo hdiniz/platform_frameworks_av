@@ -148,6 +148,10 @@ public:
     // Detect if the camera is disabled by device policy.
     bool isCameraDisabled(int userId);
 
+    // Detect if the client is blocked from opening front-facing cameras.
+    // Returns true if the proxy can't be reached.
+    bool isFrontCameraBlocked(const std::string& packageName, int clientUid);
+
     // Returns the logId currently associated with the given cameraId. See 'mLogId' in
     // frameworks/av/camera/include/camera/CameraSessionStats.h for more details about this
     // identifier. Returns a non-0 value on success.

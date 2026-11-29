@@ -513,6 +513,20 @@ bool CameraServiceProxyWrapper::isCameraDisabled(int userId) {
     return ret;
 }
 
+bool CameraServiceProxyWrapper::isFrontCameraBlocked(const std::string& packageName,
+        int clientUid) {
+    sp<ICameraServiceProxy> proxyBinder = getCameraServiceProxy();
+    if (proxyBinder == nullptr) return true;
+    bool ret = true;
+    auto status = proxyBinder->isFrontCameraBlocked(packageName, clientUid, &ret);
+    if (!status.isOk()) {
+        ALOGE("%s: Failed during front camera blocked query: %s", __FUNCTION__,
+                status.exceptionMessage().c_str());
+        return true;
+    }
+    return ret;
+}
+
 int64_t CameraServiceProxyWrapper::getCurrentLogIdForCamera(const std::string& cameraId) {
     std::shared_ptr<CameraSessionStatsWrapper> stats;
     {

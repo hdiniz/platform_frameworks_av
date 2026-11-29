@@ -2557,6 +2557,48 @@ void CameraService::logConnectionAttempt(int clientPid, const std::string& clien
           static_cast<int>(effectiveApiLevel));
 }
 
+Status CameraService::checkFrontCameraBlocked(const std::string& cameraId,
+        const AttributionSourceState& clientAttribution, bool systemNativeClient,
+        bool isVendorClient) const {
+    const int clientUid = clientAttribution.uid;
+    // cameraserver, system, vendor clients are not blocked.
+    if (systemNativeClient || isVendorClient || getCallingPid() == getpid()
+            || multiuser_get_app_id(clientUid) < AID_APP_START) {
+        return Status::ok();
+    }
+
+    // only the default camera is enforced.
+    auto [deviceId, _] = mVirtualDeviceCameraIdMapper.getDeviceIdAndMappedCameraIdPair(cameraId);
+    if (deviceId != kDefaultDeviceId) {
+        return Status::ok();
+    }
+
+    CameraMetadata cameraInfo;
+    status_t res = mCameraProviderManager->getCameraCharacteristics(
+            cameraId, /*overrideForPerfClass*/ false, &cameraInfo, CameraCompatibilityInfo());
+    if (res == OK) {
+        camera_metadata_entry_t lensFacing = cameraInfo.find(ANDROID_LENS_FACING);
+        if (lensFacing.count > 0 && lensFacing.data.u8[0] != ANDROID_LENS_FACING_FRONT) {
+            return Status::ok();
+        }
+    } else {
+        ALOGW("%s: Unable to get characteristics of camera %s, will assume front-facing",
+                __FUNCTION__, cameraId.c_str());
+    }
+
+    const std::string clientPackageName =
+            clientAttribution.packageName.value_or(kUnknownPackageName);
+    if (mCameraServiceProxyWrapper->isFrontCameraBlocked(clientPackageName, clientUid)) {
+        ALOGE("Access Denial: front camera %s is blocked for \"%s\" (PID %d, UID %d)",
+                cameraId.c_str(), clientPackageName.c_str(), clientAttribution.pid, clientUid);
+        return STATUS_ERROR_FMT(ERROR_DISABLED,
+                "Caller \"%s\" (PID %d, UID %d) is not allowed to open front-facing camera "
+                "\"%s\"",
+                clientPackageName.c_str(), clientAttribution.pid, clientUid, cameraId.c_str());
+    }
+    return Status::ok();
+}
+
 template <class CALLBACK, class CLIENT>
 Status CameraService::connectHelper(const sp<CALLBACK>& cameraCb, const std::string& cameraId,
                                     int api1CameraId,
@@ -2595,6 +2637,11 @@ Status CameraService::connectHelper(const sp<CALLBACK>& cameraCb, const std::str
 
         // Enforce client permissions and do basic validity checks
         if (!(ret = validateConnectLocked(cameraId, clientAttribution, sharedMode)).isOk()) {
+            return ret;
+        }
+
+        if (!(ret = checkFrontCameraBlocked(cameraId, clientAttribution, systemNativeClient,
+                isVendorClient)).isOk()) {
             return ret;
         }
 

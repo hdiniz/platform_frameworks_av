@@ -1019,6 +1019,11 @@ private:
     // sorted in alpha-numeric order.
     void filterAPI1SystemCameraLocked(const std::vector<std::string> &normalDeviceIds);
 
+    // Returns ERROR_DISABLED if the client is blocked from opening the front camera.
+    binder::Status checkFrontCameraBlocked(const std::string& cameraId,
+            const AttributionSourceState& clientAttribution, bool systemNativeClient,
+            bool isVendorClient) const;
+
     // Single implementation shared between the various connect calls
     template <class CALLBACK, class CLIENT>
     binder::Status connectHelper(const sp<CALLBACK>& cameraCb, const std::string& cameraId,
