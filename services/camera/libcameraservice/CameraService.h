@@ -57,6 +57,7 @@
 #include "utils/AttributionAndPermissionUtils.h"
 #include "utils/VirtualDeviceCameraIdMapper.h"
 
+#include <atomic>
 #include <set>
 #include <string>
 #include <list>
@@ -443,6 +444,11 @@ public:
         // Set/reset camera mute
         virtual status_t setCameraMute(bool enabled) = 0;
 
+        // The client opened a front camera that is blocked for its app and gets black frames.
+        // Set once at connect; every camera mute update must keep this client muted.
+        void setFrontCameraMuted(bool muted) { mFrontCameraMuted = muted; }
+        bool isFrontCameraMuted() const { return mFrontCameraMuted; }
+
         // Set Camera service watchdog
         virtual status_t setCameraServiceWatchdog(bool enabled) = 0;
 
@@ -505,6 +511,7 @@ public:
         CameraCompatibilityInfo         mCompatInfo;
         bool                            mSharedMode;
         bool                            mIsPrimaryClient;
+        std::atomic<bool>               mFrontCameraMuted{false};
 
         mutable Mutex                   mAudioRestrictionLock;
         hardware::camera2::ICameraDeviceUser::AudioRestriction
@@ -1019,10 +1026,12 @@ private:
     // sorted in alpha-numeric order.
     void filterAPI1SystemCameraLocked(const std::vector<std::string> &normalDeviceIds);
 
-    // Returns ERROR_DISABLED if the client is blocked from opening the front camera.
+    // For a client blocked from opening the front camera: returns OK and sets *mute when the
+    // camera can be muted (black frames) and the open isn't in shared mode, where one device
+    // serves several clients; otherwise returns ERROR_DISABLED.
     binder::Status checkFrontCameraBlocked(const std::string& cameraId,
             const AttributionSourceState& clientAttribution, bool systemNativeClient,
-            bool isVendorClient) const;
+            bool isVendorClient, bool sharedMode, /*out*/ bool* mute) const;
 
     // Single implementation shared between the various connect calls
     template <class CALLBACK, class CLIENT>

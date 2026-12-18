@@ -2557,9 +2557,24 @@ void CameraService::logConnectionAttempt(int clientPid, const std::string& clien
           static_cast<int>(effectiveApiLevel));
 }
 
+// Same test as Camera3Device uses to decide if a camera supports mute: the camera can output a
+// solid color (set to black) or black test pattern.
+static bool supportsCameraMuteTestPattern(const CameraMetadata& cameraInfo) {
+    camera_metadata_ro_entry_t modes =
+            cameraInfo.find(ANDROID_SENSOR_AVAILABLE_TEST_PATTERN_MODES);
+    for (size_t i = 0; i < modes.count; i++) {
+        if (modes.data.i32[i] == ANDROID_SENSOR_TEST_PATTERN_MODE_SOLID_COLOR
+                || modes.data.i32[i] == ANDROID_SENSOR_TEST_PATTERN_MODE_BLACK) {
+            return true;
+        }
+    }
+    return false;
+}
+
 Status CameraService::checkFrontCameraBlocked(const std::string& cameraId,
         const AttributionSourceState& clientAttribution, bool systemNativeClient,
-        bool isVendorClient) const {
+        bool isVendorClient, bool sharedMode, /*out*/ bool* mute) const {
+    *mute = false;
     const int clientUid = clientAttribution.uid;
     // cameraserver, system, vendor clients are not blocked.
     if (systemNativeClient || isVendorClient || getCallingPid() == getpid()
@@ -2588,15 +2603,27 @@ Status CameraService::checkFrontCameraBlocked(const std::string& cameraId,
 
     const std::string clientPackageName =
             clientAttribution.packageName.value_or(kUnknownPackageName);
-    if (mCameraServiceProxyWrapper->isFrontCameraBlocked(clientPackageName, clientUid)) {
-        ALOGE("Access Denial: front camera %s is blocked for \"%s\" (PID %d, UID %d)",
-                cameraId.c_str(), clientPackageName.c_str(), clientAttribution.pid, clientUid);
-        return STATUS_ERROR_FMT(ERROR_DISABLED,
-                "Caller \"%s\" (PID %d, UID %d) is not allowed to open front-facing camera "
-                "\"%s\"",
-                clientPackageName.c_str(), clientAttribution.pid, clientUid, cameraId.c_str());
+    if (!mCameraServiceProxyWrapper->isFrontCameraBlocked(clientPackageName, clientUid)) {
+        return Status::ok();
     }
-    return Status::ok();
+
+    // A blocked app gets black frames (camera mute) rather than an error, for app compatibility.
+    // Mute only when it can't fail open: the camera must support the black test pattern
+    // and the device must not be shared with
+    // other clients, since camera mute applies to the whole device. Otherwise deny.
+    if (res == OK && !sharedMode && supportsCameraMuteTestPattern(cameraInfo)) {
+        ALOGI("Front camera %s is blocked for \"%s\" (PID %d, UID %d), muting it",
+                cameraId.c_str(), clientPackageName.c_str(), clientAttribution.pid, clientUid);
+        *mute = true;
+        return Status::ok();
+    }
+
+    ALOGE("Access Denial: front camera %s is blocked for \"%s\" (PID %d, UID %d)",
+            cameraId.c_str(), clientPackageName.c_str(), clientAttribution.pid, clientUid);
+    return STATUS_ERROR_FMT(ERROR_DISABLED,
+            "Caller \"%s\" (PID %d, UID %d) is not allowed to open front-facing camera "
+            "\"%s\"",
+            clientPackageName.c_str(), clientAttribution.pid, clientUid, cameraId.c_str());
 }
 
 template <class CALLBACK, class CLIENT>
@@ -2617,6 +2644,7 @@ Status CameraService::connectHelper(const sp<CALLBACK>& cameraCb, const std::str
     sp<CLIENT> client = nullptr;
     int facing = -1;
     int orientation = 0;
+    bool muteFrontCamera = false;
 
     const std::string clientPackageName =
             clientAttribution.packageName.value_or(kUnknownPackageName);
@@ -2641,7 +2669,7 @@ Status CameraService::connectHelper(const sp<CALLBACK>& cameraCb, const std::str
         }
 
         if (!(ret = checkFrontCameraBlocked(cameraId, clientAttribution, systemNativeClient,
-                isVendorClient)).isOk()) {
+                isVendorClient, sharedMode, &muteFrontCamera)).isOk()) {
             return ret;
         }
 
@@ -2850,11 +2878,13 @@ Status CameraService::connectHelper(const sp<CALLBACK>& cameraCb, const std::str
                     mSensorPrivacyPolicy->isCameraPrivacyEnabled();
         }
 
+        client->setFrontCameraMuted(muteFrontCamera);
         if (client->supportsCameraMute()) {
             client->setCameraMute(
-                    mOverrideCameraMuteMode || isCameraPrivacyEnabled);
-        } else if (isCameraPrivacyEnabled) {
-            // no camera mute supported, but privacy is on! => disconnect
+                    mOverrideCameraMuteMode || isCameraPrivacyEnabled || muteFrontCamera);
+        } else if (isCameraPrivacyEnabled || muteFrontCamera) {
+            // no camera mute supported, but privacy is on (or the front camera is blocked)
+            // => disconnect
             ALOGI("Camera mute not supported for package: %s, camera id: %s",
                     client->getPackageName().c_str(), cameraId.c_str());
             // Do not hold mServiceLock while disconnecting clients, but
@@ -2864,8 +2894,10 @@ Status CameraService::connectHelper(const sp<CALLBACK>& cameraCb, const std::str
             // Clear caller identity temporarily so client disconnect PID
             // checks work correctly
             int64_t token = clearCallingIdentity();
-            // Note AppOp to trigger the "Unblock" dialog
-            client->noteAppOp();
+            // Note AppOp to trigger the "Unblock" dialog (only for the privacy toggle)
+            if (isCameraPrivacyEnabled) {
+                client->noteAppOp();
+            }
             client->disconnect();
             restoreCallingIdentity(token);
             // Reacquire mServiceLock
@@ -4771,7 +4803,7 @@ void CameraService::BasicClient::opChanged(int32_t op, const String16&) {
             }
         }
     } else if (res == PermissionChecker::PERMISSION_GRANTED) {
-        setCameraMute(sCameraService->mOverrideCameraMuteMode);
+        setCameraMute(sCameraService->mOverrideCameraMuteMode || isFrontCameraMuted());
     }
 }
 
@@ -6551,7 +6583,8 @@ status_t CameraService::handleSetCameraMute(const Vector<String16>& args) {
             const auto basicClient = current->getValue();
             if (basicClient.get() != nullptr) {
                 if (basicClient->supportsCameraMute()) {
-                    basicClient->setCameraMute(mOverrideCameraMuteMode);
+                    basicClient->setCameraMute(
+                            mOverrideCameraMuteMode || basicClient->isFrontCameraMuted());
                 }
             }
         }
